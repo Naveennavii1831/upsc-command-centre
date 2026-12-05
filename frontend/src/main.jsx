@@ -1,31 +1,186 @@
-﻿import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {LayoutDashboard,BookOpen,CalendarDays,Clock3,RefreshCw,ClipboardList,ChartNoAxesCombined,Settings,Plus,Trash2,CheckCircle2,Target,Flame,BookMarked,Menu,X} from 'lucide-react';
+import {LayoutDashboard,BookOpen,CalendarDays,Clock3,RefreshCw,ClipboardList,ChartNoAxesCombined,Settings,Plus,Trash2,CheckCircle2,Target,Flame,BookMarked,Menu,X,LogOut} from 'lucide-react';
 import {ResponsiveContainer,BarChart,Bar,XAxis,YAxis,Tooltip,CartesianGrid,LineChart,Line} from 'recharts';
 import './style.css';
-
-const API='http://127.0.0.1:8000/api';
+const API=(import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001/api').replace(/\/$/,'');
 const nav=[
  ['Overview',LayoutDashboard],['Syllabus',BookOpen],['Daily Log',Clock3],['Planner',CalendarDays],
  ['Revision',RefreshCw],['Mock Tests',ClipboardList],['Analytics',ChartNoAxesCombined],['Settings',Settings]
 ];
 const today=()=>new Date().toISOString().slice(0,10);
 async function request(path, method='GET', body){
- const r=await fetch(API+path,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
- if(!r.ok) throw new Error(await r.text()); return r.json();
+ const token=sessionStorage.getItem('upsc_access_token');
+ const headers={'Content-Type':'application/json'};
+ if(token) headers.Authorization=`Bearer ${token}`;
+ const r=await fetch(API+path,{
+  method,
+  headers,
+  ...(body?{body:JSON.stringify(body)}:{})
+ });
+ if(r.status===401){
+  sessionStorage.removeItem('upsc_access_token');
+  window.dispatchEvent(new Event('upsc-auth-expired'));
+ }
+ const result=await r.json().catch(()=>({detail:'Unexpected server response'}));
+ if(!r.ok) throw new Error(result.detail || `Request failed (${r.status})`);
+ return result;
+}
+function AuthScreen({onAuthenticated}){
+ const [mode,MODE]=useState('login');
+ const [name,NAME]=useState('');
+ const [email,EMAIL]=useState('');
+ const [password,PASSWORD]=useState('');
+ const [error,ERROR]=useState('');
+ const [busy,BUSY]=useState(false);
+ const submit=async e=>{
+  e.preventDefault();
+  ERROR('');
+  BUSY(true);
+  try{
+   const endpoint=mode==='login'?'/auth/login':'/auth/register';
+   const payload=mode==='login'
+    ?{email,password}
+    :{email,display_name:name,password};
+   const response=await fetch(API+endpoint,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload)
+   });
+   const data=await response.json().catch(()=>({detail:'Unexpected server response'}));
+   if(!response.ok) throw new Error(data.detail || 'Authentication failed');
+   if(!data.access_token || !data.user) throw new Error('Invalid authentication response');
+   sessionStorage.setItem('upsc_access_token',data.access_token);
+   onAuthenticated(data.user);
+  }catch(e){
+   ERROR(e.message || 'Unable to connect to the server.');
+  }finally{
+   BUSY(false);
+  }
+ };
+ return <div className="auth-shell">
+  <div className="auth-card">
+   <div className="auth-brand">
+    <div className="auth-logo">U</div>
+    <div><b>UPSC COMMAND CENTRE</b><span>YOUR CIVIL SERVICES WORKSPACE</span></div>
+   </div>
+   <div className="auth-heading">
+    <span className="eyebrow">UPSC + APPSC PREPARATION</span>
+    <h1>{mode==='login'?'Welcome back':'Create your account'}</h1>
+    <p>{mode==='login'?'Sign in to continue your preparation.':'Create a secure personal preparation workspace.'}</p>
+   </div>
+   <form className="auth-form" onSubmit={submit}>
+    {mode==='register'&&<label className="field"><span>Full name</span>
+     <input required minLength="2" maxLength="100" autoComplete="name"
+      value={name} onChange={e=>NAME(e.target.value)} placeholder="Your name"/>
+    </label>}
+    <label className="field"><span>Email address</span>
+     <input required type="email" autoComplete="email"
+      value={email} onChange={e=>EMAIL(e.target.value)} placeholder="you@example.com"/>
+    </label>
+    <label className="field"><span>Password</span>
+     <input required type="password" minLength={mode==='register'?10:1}
+      maxLength="128" autoComplete={mode==='login'?'current-password':'new-password'}
+      value={password} onChange={e=>PASSWORD(e.target.value)}
+      placeholder={mode==='register'?'At least 10 characters':'Enter your password'}/>
+    </label>
+    {error&&<div className="auth-error" role="alert">{error}</div>}
+    <button className="primary auth-submit" type="submit" disabled={busy}>
+     {busy?'Please wait?':mode==='login'?'Sign in':'Create account'}
+    </button>
+   </form>
+   <div className="auth-switch">
+    {mode==='login'?"Don't have an account?":"Already have an account?"}
+    <button type="button" onClick={()=>{MODE(mode==='login'?'register':'login');ERROR('')}}>
+     {mode==='login'?'Create account':'Sign in'}
+    </button>
+   </div>
+   <div className="auth-security">Your study records are private to your account.</div>
+  </div>
+ </div>;
 }
 function App(){
  const [page,setPage]=useState('Overview'),[mobile,setMobile]=useState(false),[err,setErr]=useState('');
  const [topics,S]=useState([]),[logs,L]=useState([]),[tasks,T]=useState([]),[revs,R]=useState([]),[tests,M]=useState([]),[settings,SET]=useState({});
  const [loading,LOAD]=useState(true);
- const reload=async()=>{
-  try{setErr('');const [a,b,c,d,e,f]=await Promise.all(['topics','logs','tasks','revisions','tests','settings'].map(x=>request('/'+x)));
-   S(a);L(b);T(c);R(d);M(e);SET(Object.fromEntries(f.map(x=>[x.id,x.value])));
-  }catch(e){setErr('Cannot connect to the local tracker API. Start the backend using the README instructions. '+e.message)}finally{LOAD(false)}
+ const [user,USER]=useState(null),[authReady,AUTH_READY]=useState(false);
+ const clearWorkspace=()=>{
+  S([]);L([]);T([]);R([]);M([]);SET({});
  };
- useEffect(()=>{reload()},[]);
- const save=async(col,data,id)=>{await request('/'+col+(id?'/'+id:''),id?'PUT':'POST',{data});await reload()};
- const del=async(col,id)=>{await request('/'+col+'/'+id,'DELETE');await reload()};
+ const logout=()=>{
+  sessionStorage.removeItem('upsc_access_token');
+  clearWorkspace();
+  USER(null);
+  setErr('');
+  setPage('Overview');
+  LOAD(false);
+ };
+ const reload=async()=>{
+  try{
+   setErr('');
+   const [a,b,c,d,e,f]=await Promise.all(
+    ['topics','logs','tasks','revisions','tests','settings'].map(x=>request('/'+x))
+   );
+   S(a);L(b);T(c);R(d);M(e);
+   SET(Object.fromEntries(f.map(x=>[x.id,x.value])));
+  }catch(e){
+   setErr('Unable to load your preparation workspace. '+e.message);
+   throw e;
+  }finally{
+   LOAD(false);
+  }
+ };
+ useEffect(()=>{
+  const expired=()=>logout();
+  window.addEventListener('upsc-auth-expired',expired);
+  return ()=>window.removeEventListener('upsc-auth-expired',expired);
+ },[]);
+ useEffect(()=>{
+  let active=true;
+  const restore=async()=>{
+   const token=sessionStorage.getItem('upsc_access_token');
+   if(!token){
+    if(active){LOAD(false);AUTH_READY(true);}
+    return;
+   }
+   try{
+    const profile=await request('/auth/me');
+    if(!active)return;
+    USER(profile);
+    await reload();
+   }catch(e){
+    sessionStorage.removeItem('upsc_access_token');
+    if(active){
+     USER(null);
+     clearWorkspace();
+     LOAD(false);
+    }
+   }finally{
+    if(active)AUTH_READY(true);
+   }
+  };
+  restore();
+  return ()=>{active=false};
+ },[]);
+ const onAuthenticated=async profile=>{
+  USER(profile);
+  AUTH_READY(true);
+  LOAD(true);
+  setErr('');
+  try{
+   await reload();
+  }catch(e){
+   // Keep the signed-in session; the dashboard displays the loading error.
+  }
+ };
+ const save=async(col,data,id)=>{
+  await request('/'+col+(id?'/'+id:''),id?'PUT':'POST',{data});
+  await reload();
+ };
+ const del=async(col,id)=>{
+  await request('/'+col+'/'+id,'DELETE');
+  await reload();
+ };
  const completed=topics.filter(x=>x.status==='Completed').length, syllabusPct=topics.length?Math.round(completed/topics.length*100):0;
  const totalHours=logs.reduce((s,x)=>s+Number(x.hours||0),0),todayLog=logs.filter(x=>x.date===today());
  const todayHours=todayLog.reduce((s,x)=>s+Number(x.hours||0),0), target=Number(settings.dailyHoursTarget||6);
@@ -45,13 +200,42 @@ function App(){
   if(page==='Analytics')return <Analytics {...{topics,logs,tests}}/>;
   return <SettingsPage {...{settings,save}}/>;
  };
+ if(!authReady)return <div className="loading auth-loading">Checking your secure session?</div>;
+ if(!user)return <AuthScreen onAuthenticated={onAuthenticated}/>;
+ const initials=(user.display_name||user.email||'U')
+  .split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();
  return <div className="shell">
-  <aside className={`sidebar ${mobile?'show':''}`}><div className="brand"><div className="brand-icon">U</div><div><b>COMMAND CENTRE</b><small>UPSC + APPSC TRACKER</small></div><button className="close" onClick={()=>setMobile(false)}><X/></button></div>
-   <div className="nav-label">WORKSPACE</div>{nav.map(([n,I])=><button key={n} className={'nav-item '+(page===n?'active':'')} onClick={()=>{setPage(n);setMobile(false)}}><I size={18}/>{n}</button>)}
-   <div className="side-bottom"><div className="status-dot"/> Local database connected when API is running</div>
+  <aside className={`sidebar ${mobile?'show':''}`}>
+   <div className="brand"><div className="brand-icon">U</div>
+    <div><b>COMMAND CENTRE</b><small>UPSC + APPSC TRACKER</small></div>
+    <button className="close" onClick={()=>setMobile(false)}><X/></button>
+   </div>
+   <div className="nav-label">WORKSPACE</div>
+   {nav.map(([n,I])=><button key={n}
+    className={'nav-item '+(page===n?'active':'')}
+    onClick={()=>{setPage(n);setMobile(false)}}>
+    <I size={18}/>{n}
+   </button>)}
+   <div className="side-bottom">
+    <div><span className="status-dot"/> Secure account session</div>
+    <small className="sidebar-email">{user.email}</small>
+   </div>
   </aside>
-  <main className="main"><header><button className="menu" onClick={()=>setMobile(true)}><Menu/></button><div><span className="eyebrow">CIVIL SERVICES PREPARATION</span><h1>{page}</h1></div><div className="header-right"><span className="date-pill">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'})}</span><div className="avatar">CC</div></div></header>
-   {err&&<div className="error">{err}</div>}{loading?<div className="loading">Loading your preparation workspace…</div>:content()}
+  <main className="main">
+   <header>
+    <button className="menu" onClick={()=>setMobile(true)}><Menu/></button>
+    <div><span className="eyebrow">CIVIL SERVICES PREPARATION</span><h1>{page}</h1></div>
+    <div className="header-right">
+     <span className="date-pill">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'})}</span>
+     <div className="user-identity">
+      <div className="avatar" title={user.email}>{initials}</div>
+      <div className="user-label"><b>{user.display_name}</b><small>{user.role==='owner'?'Owner account':'Aspirant account'}</small></div>
+     </div>
+     <button className="logout-btn" onClick={logout} title="Sign out"><LogOut size={16}/><span>Sign out</span></button>
+    </div>
+   </header>
+   {err&&<div className="error">{err}</div>}
+   {loading?<div className="loading">Loading your preparation workspace?</div>:content()}
    <footer>UPSC COMMAND CENTRE <span>Consistency beats intensity. Log honestly. Improve daily.</span></footer>
   </main>
  </div>

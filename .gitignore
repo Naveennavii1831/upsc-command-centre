@@ -14,3 +14,28 @@ tracker_backup.db
 
 *.backup
 *.before-syllabus-fix
+# Local databases and database backups
+*.db
+*.sqlite
+*.sqlite3
+*.db-*
+*.sqlite-*
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+# Development backups and snapshots
+*_backup*
+*_before_*
+*.bak
+*.old
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+# Frontend dependencies and builds
+node_modules/
+dist/
+# Logs
+*.log
