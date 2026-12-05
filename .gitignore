@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+tracker.db
+tracker_backup.db
+*.sqlite
+*.sqlite3
+
+*.backup
+*.before-syllabus-fix
